@@ -1372,6 +1372,69 @@ Report the final volume.
 
 ---
 
+## Test 47: Standard Drawing with Dimensions (Drawings)
+
+**What it tests:** Building and saving a part, then producing a dimensioned 3-view + isometric drawing and exporting it.
+
+**Prompt:**
+
+```
+Create a new part: a 100mm x 60mm rectangle centered at the origin on the Front plane, extruded 20mm, with a 20mm diameter through-hole at the origin. Dimension the rectangle and the hole in the sketches. Set custom properties PartNo = "TEST-047" and Description = "Drawing test plate", then save it as drawing_plate. Make a B-size drawing with the standard three views plus an isometric, import the model dimensions, check the layout has no overlapping views, save the drawing as drawing_plate, and export it to PDF.
+```
+
+**Expected outcome:**
+- Part saved as `drawing_plate.SLDPRT` with PartNo/Description properties
+- Drawing with 4 views (front, top, right, isometric), no `layoutWarnings`
+- At least the rectangle, hole and depth dimensions imported
+- `drawing_plate.SLDDRW` and `drawing_plate.PDF` written
+
+**Tools that must be called (in order):**
+1. Part build + `solidworks_sketch_dimension` calls
+2. `solidworks_set_custom_properties`
+3. `solidworks_save_document` with path "drawing_plate"
+4. `solidworks_new_drawing` with layout THREE_VIEW_ISO, sheetSize B, insertDimensions true
+5. `solidworks_drawing_list_views` (or reading `layoutWarnings` from step 4)
+6. `solidworks_save_document` with path "drawing_plate"
+7. `solidworks_save_document` with path "drawing_plate.PDF"
+
+---
+
+## Test 48: Custom View Layout (Drawings)
+
+**What it tests:** Placing and arranging views by hand: a named view, a projected view, rescaling and moving, and a note.
+
+**Prompt:**
+
+```
+Using the saved part drawing_plate, make an empty A3 drawing. Place a front view at 1:1 in the left half of the sheet, project a top view above it, and put an isometric at 1:2 in the upper right. If anything overlaps or runs off the sheet, move or rescale views until list_views reports no layout warnings. Add the note "BREAK ALL SHARP EDGES 0.5 MAX" near the bottom-left corner. Export a DXF.
+```
+
+**Expected outcome:**
+- 3 views: front (1:1), projected top aligned above it, isometric (1:2)
+- No `layoutWarnings` in the final `drawing_list_views`
+- One note near the bottom-left corner; DXF written
+
+**Tools that must be called:**
+`solidworks_new_drawing` (layout NONE, sheetSize A3), `solidworks_drawing_add_view` (FRONT, scale 1:1), `solidworks_drawing_projected_view` (ABOVE), `solidworks_drawing_add_view` (ISOMETRIC, scale 1:2), `solidworks_drawing_list_views`, `solidworks_drawing_edit_view` as needed, `solidworks_drawing_add_note`, `solidworks_save_document` (.DXF)
+
+---
+
+## Test 49: Assembly Drawing (Drawings)
+
+**What it tests:** Drawing an assembly rather than a part.
+
+**Prompt:**
+
+```
+Build two parts — a 50mm cube and a 20mm diameter x 30mm cylinder — save them, assemble the cylinder centred on top of the cube with mates, and save the assembly as drawing_asm. Then make a C-size drawing of the assembly with standard views and an isometric, and export a PDF.
+```
+
+**Expected outcome:**
+- Saved assembly with 2 mated components
+- Drawing whose views reference `drawing_asm.SLDASM`; PDF written
+
+---
+
 ## Scoring Guide
 
 | Score | Meaning |
@@ -1398,6 +1461,7 @@ Report the final volume.
 | **Complex / Natural Language** | 24, 29 | Multi-entity profiles, interpreting descriptions |
 | **Error Handling** | 30 | Recovery from tool failures |
 | **Comprehensive** | 31, 46 | Every sketch tool (31); multi-feature 3D workflow (46) |
+| **Drawings** | 47, 48, 49 | new_drawing layouts, views, model dimensions, notes, custom properties, PDF/DXF export |
 
 ### Volume Verification Summary
 

@@ -72,7 +72,19 @@ _TYPE_TO_NAME = {
 _EXPORT_EXT = {
     ".step", ".stp", ".iges", ".igs", ".x_t", ".x_b", ".sat",
     ".stl", ".3mf", ".obj", ".ply", ".wrl",
+    ".pdf", ".dxf", ".dwg",  # drawings (PDF of a part/assembly needs 3D PDF support)
 }
+
+# Drawing PDF export: ISldWorks::GetExportFileData(swExportPdfData = 1) and
+# IExportPdfData::SetSheets(swExportData_ExportAllSheets = 2, ...). Not yet
+# verified live; on failure the export falls back to SolidWorks' default.
+EXPORT_PDF_DATA = 1
+EXPORT_ALL_SHEETS = 2
+
+# ICustomPropertyManager::Add3 — swCustomInfoText = 30,
+# swCustomPropertyReplaceValue = 2
+CUSTOM_INFO_TEXT = 30
+CUSTOM_PROP_REPLACE = 2
 _IMPORT_EXT = {
     ".step", ".stp", ".iges", ".igs", ".x_t", ".x_b", ".sat", ".stl", ".3mf",
 }
@@ -126,13 +138,13 @@ class DocumentManagerTools:
         return [
             Tool(
                 name="solidworks_save_document",
-                description="Save the active document to disk. Required before a part can be inserted into an assembly. A bare filename (e.g. 'bracket') is saved into the project workspace directory; an absolute path is used as-is. The correct extension (.SLDPRT/.SLDASM) is added automatically based on document type. Giving a neutral-format extension instead (.STEP, .STP, .IGS, .X_T, .SAT, .STL, .3MF) EXPORTS to that format — the SolidWorks document stays open and unchanged, so you can keep modelling after an export.",
+                description="Save the active document to disk. Required before a part can be inserted into an assembly. A bare filename (e.g. 'bracket') is saved into the project workspace directory; an absolute path is used as-is. The correct extension (.SLDPRT/.SLDASM) is added automatically based on document type. Giving a neutral-format extension instead (.STEP, .STP, .IGS, .X_T, .SAT, .STL, .3MF) EXPORTS to that format — the SolidWorks document stays open and unchanged, so you can keep modelling after an export. For drawings, .PDF exports every sheet and .DXF/.DWG export the drawing; save the drawing itself as .SLDDRW (no extension needed).",
                 inputSchema={
                     "type": "object",
                     "properties": {
                         "path": {
                             "type": "string",
-                            "description": "Filename or absolute path to save to (extension optional for native saves; give .STEP/.STP/.IGS/.X_T/.SAT/.STL to export)"
+                            "description": "Filename or absolute path to save to (extension optional for native saves; give .STEP/.STP/.IGS/.X_T/.SAT/.STL to export a model, .PDF/.DXF/.DWG to export a drawing)"
                         }
                     },
                     "required": ["path"]
@@ -251,6 +263,38 @@ class DocumentManagerTools:
                 }
             ),
             Tool(
+                name="solidworks_set_custom_properties",
+                description="Set custom properties on the active part, assembly or drawing (e.g. PartNo, Description, Material, DrawnBy, Revision). Drawing title blocks and BOMs read these, so set them on the model before making its drawing. Existing values are overwritten.",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "properties": {
+                            "type": "object",
+                            "additionalProperties": {"type": "string"},
+                            "description": "Property name -> text value, e.g. {\"PartNo\": \"MDT-1001\", \"Description\": \"Mounting plate\"}"
+                        },
+                        "configuration": {
+                            "type": "string",
+                            "description": "Configuration-specific properties for this configuration (default: file-level properties)"
+                        }
+                    },
+                    "required": ["properties"]
+                }
+            ),
+            Tool(
+                name="solidworks_get_custom_properties",
+                description="List the custom properties of the active document with their values.",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "configuration": {
+                            "type": "string",
+                            "description": "Read this configuration's properties (default: file-level properties)"
+                        }
+                    }
+                }
+            ),
+            Tool(
                 name="solidworks_list_documents",
                 description="List all open documents with their titles, types, file paths, and which one is active.",
                 inputSchema={
@@ -271,6 +315,8 @@ class DocumentManagerTools:
             "solidworks_close_document": lambda: self.close_document(args),
             "solidworks_capture_views": lambda: self.capture_views(args),
             "solidworks_list_documents": lambda: self.list_documents(),
+            "solidworks_set_custom_properties": lambda: self.set_custom_properties(args),
+            "solidworks_get_custom_properties": lambda: self.get_custom_properties(args),
         }
         handler = dispatch.get(tool_name)
         if not handler:
@@ -341,6 +387,17 @@ class DocumentManagerTools:
         errs = win32com.client.VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
         warns = win32com.client.VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
         export_data = win32com.client.VARIANT(pythoncom.VT_DISPATCH, None)
+        all_sheets = None
+        if path.suffix.lower() == ".pdf" and doc_type == DOC_TYPE_DRAWING:
+            try:
+                pdf_data = self.connection.app.GetExportFileData(EXPORT_PDF_DATA)
+                pdf_data.SetSheets(EXPORT_ALL_SHEETS, None)
+                export_data = pdf_data
+                all_sheets = True
+            except Exception as e:
+                logger.warning(f"PDF all-sheets export data unavailable ({e}); "
+                               f"exporting with SolidWorks' default sheet selection")
+                all_sheets = False
         ok = doc.Extension.SaveAs(str(path), 0, 1, export_data, errs, warns)
         if not ok or not path.exists():
             raise Exception(
@@ -361,6 +418,7 @@ class DocumentManagerTools:
 
         size = path.stat().st_size
         logger.info(f"Exported {title_before} to {path} ({size} bytes)")
+        extra = {} if all_sheets is None else {"allSheets": all_sheets}
         return self._json_result(
             f"✓ Exported {_TYPE_TO_NAME.get(doc_type, 'document')} to {path}",
             path=str(path),
@@ -368,6 +426,7 @@ class DocumentManagerTools:
             bytes=size,
             title=title_after,
             documentStillOpen=True,
+            **extra,
         )
 
     def open_document(self, args: dict) -> str:
@@ -773,6 +832,46 @@ class DocumentManagerTools:
             files=captured,
             type="screenshots",
         )
+
+    def set_custom_properties(self, args: dict) -> str:
+        doc = self.connection.get_active_doc()
+        if not doc:
+            raise Exception("No active document")
+        props = args.get("properties") or {}
+        if not isinstance(props, dict) or not props:
+            raise Exception("properties must be a non-empty object of name -> value")
+        config = args.get("configuration") or ""
+        mgr = doc.Extension.CustomPropertyManager(config)
+        failed = []
+        for name, value in props.items():
+            # Add3 returns swCustomInfoAddResult_e: 0 = added/replaced
+            status = mgr.Add3(str(name), CUSTOM_INFO_TEXT, str(value), CUSTOM_PROP_REPLACE)
+            if status not in (0, None):
+                failed.append(f"{name} (status {status})")
+        if failed:
+            raise Exception(f"Could not set: {', '.join(failed)}")
+        scope = f"configuration '{config}'" if config else "the file"
+        return self._json_result(
+            f"✓ Set {len(props)} custom propert{'y' if len(props) == 1 else 'ies'} on {scope}",
+            properties=list(props),
+        )
+
+    def get_custom_properties(self, args: dict) -> str:
+        doc = self.connection.get_active_doc()
+        if not doc:
+            raise Exception("No active document")
+        config = args.get("configuration") or ""
+        mgr = doc.Extension.CustomPropertyManager(config)
+        names = com_prop(mgr, "GetNames") or []
+        props = {}
+        for name in names:
+            try:
+                props[str(name)] = str(mgr.Get(name))
+            except Exception as e:
+                logger.warning(f"Could not read custom property {name}: {e}")
+                props[str(name)] = None
+        return self._json_result(f"✓ {len(props)} custom propert{'y' if len(props) == 1 else 'ies'}",
+                                 properties=props)
 
     def list_documents(self) -> str:
         sw = self.connection.app
