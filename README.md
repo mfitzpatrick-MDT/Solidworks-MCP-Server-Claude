@@ -11,6 +11,7 @@ The connected AI client gets a broad tool set covering sketching, solid features
 - **Full sketching** — lines, arcs, splines, slots, polygons, text, whole chained profiles in one call, plus driving dimensions and geometric constraints
 - **Solid features** — extrude, revolve, sweep, loft, boundary; the matching cuts; fillet, chamfer, shell, draft, rib, wrap; linear/circular patterns and mirror
 - **Assemblies** — insert saved parts, position them with mates (coincident, concentric, distance, angle, gears...), check interference
+- **Drawings** — new sheets with standard 3-view + isometric layouts, named and projected views, imported model dimensions, notes, custom properties for title blocks, and PDF / DXF / DWG export
 - **Parametrics** — named configurations, per-configuration dimensions, and equations that re-solve when driving dimensions change
 - **Model awareness** — Claude can enumerate faces/edges with exact coordinates, find a face by description ("the angled face"), read mass properties against any coordinate system, and look at labeled screenshots of the model mid-build
 - **Import and export** — open STEP / IGES / Parasolid / ACIS / STL files, optionally running feature recognition to rebuild a parametric tree from an imported solid; export to the same formats by giving `save_document` a neutral extension
@@ -255,7 +256,8 @@ Every tool is prefixed `solidworks_` (e.g. `solidworks_sketch_circle`). Dimensio
 
 | Tool | Description |
 |---|---|
-| `save_document` | True Save As (bare filenames land in `workspace/`) — or **export** by giving a neutral extension (`.STEP`, `.IGS`, `.X_T`, `.SAT`, `.STL`), which leaves the SolidWorks document open and unchanged |
+| `save_document` | True Save As (bare filenames land in `workspace/`) — or **export** by giving a neutral extension (`.STEP`, `.IGS`, `.X_T`, `.SAT`, `.STL`; `.PDF` / `.DXF` / `.DWG` for drawings), which leaves the SolidWorks document open and unchanged |
+| `set_custom_properties` / `get_custom_properties` | File or configuration custom properties (part number, description, revision...) that title blocks and BOMs read |
 | `open_document` / `activate_document` / `close_document` / `list_documents` | Multi-document sessions; neutral CAD files route to the importer automatically |
 | `import_file` | Import STEP / IGES / Parasolid / ACIS / STL as a part, optionally running feature recognition |
 | `recognize_features` | Rebuild a parametric feature tree from an imported solid (FeatureWorks) so its dimensions can be driven |
@@ -267,6 +269,24 @@ Every tool is prefixed `solidworks_` (e.g. `solidworks_sketch_circle`). Dimensio
 | `check_interference` | Overlap volumes + the components involved |
 | `suppress_component` / `list_components` / `list_mates` | Assembly management |
 | `get_assembly_mass_properties` | Assembly mass properties |
+
+</details>
+
+<details>
+<summary><strong>Drawings</strong></summary>
+
+| Tool | Description |
+|---|---|
+| `new_drawing` | New drawing sheet (A–E, A4–A0); optionally places a THREE_VIEW or THREE_VIEW_ISO layout of a saved model and imports its dimensions in the same call |
+| `drawing_standard_views` | Front/top/right (third angle) or first-angle standard views of a saved model |
+| `drawing_add_view` | One named model view (isometric, front, top, ...) at a sheet position, optional scale |
+| `drawing_projected_view` | Project a view left/right/above/below an existing view |
+| `drawing_list_views` | Sheet size and scale, plus every view's name, orientation, scale, centre and outline; flags views that overlap or run off the sheet |
+| `drawing_edit_view` | Move a view and/or change its scale |
+| `drawing_insert_dimensions` | Import the model's dimensions into all views or one view |
+| `drawing_add_note` | Text note on the sheet or attached to a view |
+
+Drawings reference files on disk, so **save the part or assembly first**. Set `SOLIDWORKS_DRAWING_TEMPLATE` to use your own drawing template and title block. Export with `save_document` (`.PDF` exports every sheet).
 
 </details>
 
@@ -340,13 +360,13 @@ python dev_server.py      # hot-reload dev server (pip install watchdog)
 python clean.py           # close all open SolidWorks documents
 ```
 
-There is no mock of the COM layer — tests drive a real SolidWorks instance. `tests/agent_capability_tests.md` additionally contains 46 copy-paste prompts for end-to-end testing through Claude itself. Architecture notes live in [CLAUDE.md](CLAUDE.md).
+Apart from `tests/test_drawing_offline.py` (drawing-tool logic against a fake object model; runs anywhere with `python tests/test_drawing_offline.py`), there is no mock of the COM layer — tests drive a real SolidWorks instance. `tests/agent_capability_tests.md` additionally contains 49 copy-paste prompts for end-to-end testing through Claude itself. Architecture notes live in [CLAUDE.md](CLAUDE.md).
 
 Contributions welcome — please open an issue or PR.
 
 ## Known limitations
 
-- Drawing (2D drafting) generation isn't implemented yet.
+- Drawings cover sheets, model/projected views, imported model dimensions and notes. Section, detail and broken views, BOM tables, hole tables, and manual (non-model) dimensions aren't implemented yet.
 - `hole_wizard` may trigger a blocking dialog (see Troubleshooting).
 - Design-tree folders are **flat**, and a folder's membership has to be decided when you create it: SolidWorks rejects `MoveToFolder` for moving features into an existing folder, and folders can't be nested. `create_feature_folder` with the full feature list is the path that works.
 - `recognize_features` recovers a *partial* tree. On real mechanical parts it typically reconstructs holes, fillets and chamfers around a structural core it can't decompose, leaving the remainder in an `Imported<n>` body — so treat it as a head start, not a full parametric rebuild. It also needs SOLIDWORKS Professional or Premium.

@@ -30,6 +30,7 @@ from solidworks import (
     AssemblyTools,
     ConfigurationTools,
     FeatureTreeTools,
+    DrawingTools,
 )
 
 # Configure logging
@@ -68,6 +69,7 @@ class SolidWorksMCPServer:
         self.assembly = AssemblyTools(self.connection, self.tracker)
         self.configurations = ConfigurationTools(self.connection, self.tracker)
         self.feature_tree = FeatureTreeTools(self.connection, self.tracker)
+        self.drawing = DrawingTools(self.connection, self.tracker)
 
         # All modules (order matters for tool listing)
         self._modules = [
@@ -85,6 +87,7 @@ class SolidWorksMCPServer:
             self.assembly,
             self.configurations,
             self.feature_tree,
+            self.drawing,
         ]
 
         # Build dispatch map: tool_name -> module

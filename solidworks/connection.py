@@ -20,6 +20,7 @@ class SolidWorksConnection:
         self.app = None
         self.template_path = None
         self.assembly_template_path = None
+        self.drawing_template_path = None
         
     def connect(self) -> bool:
         """Connect to SolidWorks application"""
@@ -108,6 +109,37 @@ class SolidWorksConnection:
 
         logger.error("No Assembly template found")
         return None
+
+    def find_drawing_template(self) -> Optional[str]:
+        """Find the Drawing template. Order: SOLIDWORKS_DRAWING_TEMPLATE env var
+        (lets a company point at its own template and title block), the
+        installed Drawing.drwdot, then SolidWorks' default-template preference
+        (swDefaultTemplateDrawing = 10)."""
+        import os
+        override = os.environ.get("SOLIDWORKS_DRAWING_TEMPLATE")
+        if override:
+            if os.path.exists(override):
+                return override
+            logger.warning(f"SOLIDWORKS_DRAWING_TEMPLATE not found: {override}")
+
+        if getattr(self, "drawing_template_path", None):
+            return self.drawing_template_path
+
+        path = self._pick_template([
+            r"C:\ProgramData\SOLIDWORKS\SOLIDWORKS *\templates\Drawing.drwdot",
+            r"C:\ProgramData\SOLIDWORKS\SOLIDWORKS *\templates\Drawing.DRWDOT",
+        ])
+        if not path:
+            try:
+                path = self.app.GetUserPreferenceStringValue(10) or None
+            except Exception as e:
+                logger.warning(f"Could not read the default drawing template preference: {e}")
+        if path:
+            logger.info(f"Found drawing template: {path}")
+            self.drawing_template_path = path
+        else:
+            logger.error("No Drawing template found")
+        return path
 
     def create_new_assembly(self):
         """Create a brand new assembly document"""

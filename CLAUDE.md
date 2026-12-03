@@ -80,13 +80,14 @@ solidworks/
   assembly.py                     # Assembly tools (new assembly, insert component, mates, interference, assembly queries)
   configurations.py               # Configurations (variants, per-config dims) and equations
   feature_tree.py                 # Timeline as structured data, renaming, folders
+  drawing.py                      # Drawings: sheets, standard/named/projected views, model dimensions, notes
   com_utils.py                    # Shared late-bound COM helpers (com_prop)
 test.py                           # Unified test suite with registry, CLI selector (--gui), category/test filters
 clean.py                          # Close all open SolidWorks documents (standalone utility)
 scripts/install.ps1               # End-user installer: installs uv, downloads latest release, sets up venv, patches Claude Desktop config
 ```
 
-**Test suite (`test.py`):** Uses a decorator-based test registry with 6 categories (Basic, Sketch Tools, Feature Tools, MCP Tools, Assembly, Integration). Each test is `def test_xxx(sw, template) -> bool`. The runner closes all open docs before starting, and between each test. The Integration category wraps the sequential cut-extrude reliability sub-tests as a single meta-test.
+**Test suite (`test.py`):** Uses a decorator-based test registry with 7 categories (Basic, Sketch Tools, Feature Tools, MCP Tools, Assembly, Drawing, Integration). Each test is `def test_xxx(sw, template) -> bool`. The runner closes all open docs before starting, and between each test. The Integration category wraps the sequential cut-extrude reliability sub-tests as a single meta-test.
 
 **Data flow:** Claude → MCP tool call → `server.py` → `_route_tool()` (dispatch map) → module → SolidWorks COM API
 
@@ -215,6 +216,18 @@ All tools accept both tracked IDs and raw SolidWorks names. When raw names are u
 
 **Folder end tags:** every folder adds a closing pseudo-feature named `<Folder>___EndTag___` to the linear walk. It is not a design step — filter it out of any traversal (`get_feature_tree` does).
 
+### Drawing Tools
+
+`new_drawing` (template + `sheetSize`; optional `model` + `layout` THREE_VIEW / THREE_VIEW_ISO places views in the same call, `insertDimensions` imports model dims), `drawing_standard_views`, `drawing_add_view` (named model view at a sheet position, optional scale), `drawing_projected_view` (LEFT/RIGHT/ABOVE/BELOW of a parent view), `drawing_list_views`, `drawing_edit_view` (move/scale), `drawing_insert_dimensions`, `drawing_add_note`. Custom properties for title blocks: `set_custom_properties` / `get_custom_properties` (in document_manager). Export via `save_document` with `.PDF` (all sheets, via `GetExportFileData(1)` + `SetSheets(2)`), `.DXF`, `.DWG`.
+
+- **Model resolution:** `model` accepts an absolute path, a bare workspace filename, or an open document's title. When omitted, the part/assembly that was active when `new_drawing` ran is used. Drawings need the model **saved**.
+- **Template:** `SOLIDWORKS_DRAWING_TEMPLATE` env var → installed `Drawing.drwdot` → `GetUserPreferenceStringValue(10)`. A template with a fixed sheet format may ignore `sheetSize`; the real size is read back from `ISheet::GetProperties2` = [paperSize, templateIn, scale1, scale2, firstAngle, width_m, height_m, sameCustomProp].
+- **Sheet coordinates:** mm from the sheet's bottom-left corner. Every drawing tool returns the sheet size and all view outlines (`IView::GetOutline` = [xmin, ymin, xmax, ymax] m) plus `layoutWarnings` for overlaps and views off the sheet.
+- **View walk:** `GetFirstView` returns the SHEET; real views follow via `GetNextView`.
+- **Projected views:** select the parent (`SelectByID2(name, "DRAWINGVIEW", ...)`) then `CreateUnfoldedViewAt3(x, y, 0, False)`. Placement uses the parent's outline as the size estimate.
+- **Model dimensions:** `InsertModelAnnotations3(0, 32768, allViews, False, False, False)`; 32768 = swInsertDimensionsMarkedForDrawing (overridable via `annotationTypes`). Parts sketched without `sketch_dimension` only carry feature dims (e.g. extrude depth).
+- **Live verification status:** written against the API help, not yet probed live. `tests/test_drawing_offline.py` checks the logic against a fake object model (runs anywhere); the `Drawing` category in `test.py` checks the COM calls on a real SolidWorks.
+
 ### State Query Tools
 
 `get_state` (session state for the active document: tracked features/sketches/entities/refGeo — plus live enrichment: bounding box + face/edge counts, per-sketch `constrainedStatus` (FULLY_DEFINED/UNDER_DEFINED), active configuration, open documents, and components/mates for assemblies; `detail: "full"` adds feature parent/child dependencies; all COM enrichment is best-effort so `get_state` never fails), `get_entity` (detailed info about a single object by its tracked ID), `get_sketch_entities` (list all entities in a specific sketch with their types and coordinates).
@@ -249,4 +262,4 @@ All tools accept both tracked IDs and raw SolidWorks names. When raw names are u
 
 ## Platform Constraint
 
-This project only runs on Windows with SolidWorks installed. There is no mock/stub for the COM layer—any test or development requires a live SolidWorks instance.
+This project only runs on Windows with SolidWorks installed. There is no mock/stub for the COM layer—any test or development requires a live SolidWorks instance. The one exception is `tests/test_drawing_offline.py`, which checks drawing-tool logic against a small fake object model.

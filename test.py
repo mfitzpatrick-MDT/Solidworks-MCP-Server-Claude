@@ -50,7 +50,7 @@ class TestEntry:
 
 TEST_REGISTRY: list[TestEntry] = []
 
-CATEGORY_ORDER = ["Basic", "Sketch Tools", "Feature Tools", "MCP Tools", "Assembly", "Integration"]
+CATEGORY_ORDER = ["Basic", "Sketch Tools", "Feature Tools", "MCP Tools", "Assembly", "Drawing", "Integration"]
 
 
 def register_test(name, display_name, category, description, order=0):
@@ -2290,6 +2290,135 @@ def test_enriched_state_and_tags(sw, template):
         log(f"enriched_state_and_tags FAILED: {e}", "ERROR")
         traceback.print_exc()
         return False
+
+
+# ===========================================================================
+# TEST FUNCTIONS — Drawing (sheets, views, dimensions, export via MCP routing)
+# ===========================================================================
+
+
+def _drw_test_dir():
+    d = os.path.join(tempfile.gettempdir(), "swmcp_drawing_tests")
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+@register_test("drawing_standard_layout", "Standard Drawing (3 views + iso, dims, PDF/DXF)", "Drawing",
+               "Save a cube, make a THREE_VIEW_ISO drawing with model dimensions, save and export it", order=0)
+def test_drawing_standard_layout(sw, template):
+    test_dir = _drw_test_dir()
+    try:
+        server = create_mcp_server()
+        cube = mcp_build_and_save_box(server, os.path.join(test_dir, "drw_cube"), 50)
+
+        r = _mcp_json(server._route_tool("solidworks_new_drawing", {
+            "model": cube, "layout": "THREE_VIEW_ISO", "sheetSize": "B",
+            "insertDimensions": True,
+        }))
+        views = r["views"]
+        if len(views) < 4:
+            log(f"Expected 4 views (3 standard + iso), got {len(views)}: {views}", "ERROR")
+            return False
+        sheet = r["sheet"]
+        if not sheet.get("widthMm") or not sheet.get("heightMm"):
+            log(f"Sheet size not read back: {sheet}", "ERROR")
+            return False
+        if not any((v.get("orientation") or "").lower().endswith("isometric") for v in views):
+            log(f"No isometric view among: {[v.get('orientation') for v in views]}", "ERROR")
+            return False
+        if r.get("dimensionsInserted", 0) < 1:
+            log(f"No model dimensions inserted (Boss-Extrude depth expected): {r}", "ERROR")
+            return False
+        if r.get("layoutWarnings"):
+            log(f"Layout warnings (not fatal): {r['layoutWarnings']}")
+
+        saved = _mcp_json(server._route_tool("solidworks_save_document",
+                                             {"path": os.path.join(test_dir, "drw_cube")}))
+        if not saved["path"].upper().endswith(".SLDDRW") or not os.path.exists(saved["path"]):
+            log(f"Drawing not saved as .SLDDRW: {saved}", "ERROR")
+            return False
+
+        for ext in ("PDF", "DXF"):
+            out = _mcp_json(server._route_tool("solidworks_save_document",
+                                               {"path": os.path.join(test_dir, f"drw_cube.{ext}")}))
+            if not os.path.exists(out["path"]) or out.get("bytes", 0) <= 0:
+                log(f"{ext} export missing or empty: {out}", "ERROR")
+                return False
+
+        log(f"Drawing: {len(views)} views on {sheet.get('size')} sheet, "
+            f"{r['dimensionsInserted']} dims, saved + PDF/DXF exported", "SUCCESS")
+        return True
+    except Exception as e:
+        log(f"drawing_standard_layout FAILED: {e}", "ERROR")
+        traceback.print_exc()
+        return False
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+
+@register_test("drawing_view_tools", "Drawing View Tools (add, project, move/scale, note, properties)", "Drawing",
+               "Empty sheet, place a front view, project a right view, edit it, add a note", order=1)
+def test_drawing_view_tools(sw, template):
+    test_dir = _drw_test_dir()
+    try:
+        server = create_mcp_server()
+        cube = mcp_build_and_save_box(server, os.path.join(test_dir, "drw_block"), 40)
+
+        _mcp_json(server._route_tool("solidworks_set_custom_properties", {
+            "properties": {"PartNo": "TEST-001", "Description": "Test block"}}))
+        props = _mcp_json(server._route_tool("solidworks_get_custom_properties", {}))
+        if props["properties"].get("PartNo") != "TEST-001":
+            log(f"Custom property round-trip failed: {props}", "ERROR")
+            return False
+
+        r = _mcp_json(server._route_tool("solidworks_new_drawing", {"layout": "NONE", "sheetSize": "A3"}))
+        if r["views"]:
+            log(f"layout NONE should give an empty sheet: {r['views']}", "ERROR")
+            return False
+        w, h = r["sheet"]["widthMm"], r["sheet"]["heightMm"]
+
+        front = _mcp_json(server._route_tool("solidworks_drawing_add_view", {
+            "model": cube, "view": "FRONT", "x": w * 0.3, "y": h * 0.5, "scale": "1:1"}))
+        fname = front["id"]
+        fv = next(v for v in front["views"] if v["name"] == fname)
+        if abs(fv["scale"] - 1.0) > 1e-6:
+            log(f"View scale not applied: {fv}", "ERROR")
+            return False
+
+        proj = _mcp_json(server._route_tool("solidworks_drawing_projected_view", {
+            "parentView": fname, "direction": "RIGHT"}))
+        pv = next(v for v in proj["views"] if v["name"] == proj["id"])
+        if pv["centerMm"]["x"] <= fv["centerMm"]["x"]:
+            log(f"Projected view not to the right: parent {fv['centerMm']}, new {pv['centerMm']}", "ERROR")
+            return False
+
+        moved = _mcp_json(server._route_tool("solidworks_drawing_edit_view", {
+            "view": fname, "x": w * 0.25, "y": h * 0.45}))
+        mv = next(v for v in moved["views"] if v["name"] == fname)
+        if abs(mv["centerMm"]["x"] - w * 0.25) > 1 or abs(mv["centerMm"]["y"] - h * 0.45) > 1:
+            log(f"View move not applied: {mv['centerMm']}", "ERROR")
+            return False
+
+        note = _mcp_json(server._route_tool("solidworks_drawing_add_note", {
+            "text": "BREAK ALL SHARP EDGES", "x": 20, "y": 30}))
+        if note.get("type") != "note":
+            log(f"Note result unexpected: {note}", "ERROR")
+            return False
+
+        listed = _mcp_json(server._route_tool("solidworks_drawing_list_views", {}))
+        if len(listed["views"]) != 2:
+            log(f"Expected 2 views, got {listed['views']}", "ERROR")
+            return False
+
+        log("Drawing view tools: add, project, scale, move, note, properties verified", "SUCCESS")
+        return True
+    except Exception as e:
+        log(f"drawing_view_tools FAILED: {e}", "ERROR")
+        traceback.print_exc()
+        return False
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
 
 
 # ===========================================================================
