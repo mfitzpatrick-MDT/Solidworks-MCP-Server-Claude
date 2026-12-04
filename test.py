@@ -128,8 +128,13 @@ def connect_to_solidworks():
     return sw
 
 
-def find_template():
-    """Discover the Part template file."""
+def find_template(sw=None):
+    """Discover the Part template file, in the same order as the server:
+    SOLIDWORKS_PART_TEMPLATE env var, the installed templates folder, then the
+    default part template set in SolidWorks (swDefaultTemplatePart = 8)."""
+    override = os.environ.get("SOLIDWORKS_PART_TEMPLATE")
+    if override and os.path.exists(override):
+        return override
     patterns = [
         r"C:\ProgramData\SOLIDWORKS\SOLIDWORKS *\templates\Part.prtdot",
         r"C:\ProgramData\SOLIDWORKS\SOLIDWORKS *\templates\Part.PRTDOT",
@@ -138,6 +143,13 @@ def find_template():
         hits = glob.glob(pattern)
         if hits:
             return hits[0]
+    if sw is not None:
+        try:
+            pref = sw.GetUserPreferenceStringValue(8)
+            if pref and os.path.exists(pref):
+                return pref
+        except Exception:
+            pass
     return None
 
 
@@ -2676,9 +2688,11 @@ def run_selected_tests(entries):
         print(f"  \u2717 Failed to connect: {e}")
         return False
 
-    template = find_template()
+    template = find_template(sw)
     if not template:
         print("  \u2717 No Part template found. Aborting.")
+        print("    Set SOLIDWORKS_PART_TEMPLATE to your part template's full path, or set a")
+        print("    default part template in SolidWorks: Tools > Options > Default Templates.")
         return False
     print(f"  \u2713 Template: {template}")
 
